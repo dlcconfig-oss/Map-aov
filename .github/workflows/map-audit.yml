@@ -1,0 +1,27 @@
+name: Map input validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inputs
+          gh release download V1.0 --repo "$GITHUB_REPOSITORY" --dir inputs --pattern 'LV2_CoHD_1x.zip' --pattern 'scene_artist_5v5_v4_lv5.assetbundle.zip' --pattern 'NDMod_AOV_Recursive_Scan.zip'
+      - name: Validate archives and list tool entry points
+        run: |
+          python - <<'PY'
+          import zipfile, pathlib
+          for p in pathlib.Path('inputs').glob('*.zip'):
+              with zipfile.ZipFile(p) as z:
+                  assert z.testzip() is None, p.name
+                  print(p.name, len(z.infolist()), 'entries, CRC OK')
+                  if p.name.startswith('NDMod'):
+                      for n in z.namelist():
+                          if n.endswith(('requirements.txt','pyproject.toml','setup.py','__main__.py','README.md')): print(n)
+          PY
