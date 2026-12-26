@@ -1,0 +1,46 @@
+name: Map asset inspection
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir inputs
+          gh release download V1.0 --repo "$GITHUB_REPOSITORY" --dir inputs --pattern 'LV2_CoHD_1x.zip' --pattern 'scene_artist_5v5_v4_lv5.assetbundle.zip' --pattern 'NDMod_AOV_Recursive_Scan.zip'
+          for f in inputs/*.zip; do unzip -q "$f" -d "${f%.zip}"; done
+      - name: Locate parser
+        run: |
+          find inputs/NDMod* -type f -name '*.py' | head -100
+          python -m pip install UnityPy
+      - name: Inspect map objects
+        run: |
+          python - <<'PY'
+          import UnityPy, pathlib, collections, json
+          report={}
+          for p in pathlib.Path('inputs').rglob('*.assetbundle'):
+              if 'NDMod' in str(p): continue
+              env=UnityPy.load(str(p))
+              counts=collections.Counter(o.type.name for o in env.objects)
+              print(p.name,dict(counts))
+              rows=[]
+              for o in env.objects:
+                  if o.type.name not in ('Mesh','Texture2D','Material','Light','MeshRenderer','Transform','GameObject'): continue
+                  try:
+                      d=o.read()
+                      rows.append({'id':o.path_id,'type':o.type.name,'name':getattr(d,'m_Name',''),'width':getattr(d,'m_Width',None),'height':getattr(d,'m_Height',None),'vertices':getattr(getattr(d,'m_VertexData',None),'m_VertexCount',None)})
+                  except Exception as e:
+                      rows.append({'id':o.path_id,'type':o.type.name,'error':str(e)})
+              report[str(p)]={'counts':dict(counts),'objects':rows}
+          assert report, 'No assetbundle found'
+          pathlib.Path('map-inventory.json').write_text(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: map-inventory
+          path: map-inventory.json
