@@ -1,0 +1,19 @@
+name: AOV parser diagnostics
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download V1.0 --repo "$GITHUB_REPOSITORY" --pattern 'NDMod_AOV_Recursive_Scan.zip'
+          unzip -q NDMod_AOV_Recursive_Scan.zip -d tool
+          find tool -type f | sort
+          grep -RInE 'UnityPy|ArchiveStorage|BundleFile|UnityFS|sys.path|decrypt' tool --include='*.py' | cut -c1-240 | head -250 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aov-parser-source
+          path: tool/
