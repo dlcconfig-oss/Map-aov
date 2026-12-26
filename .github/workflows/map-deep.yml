@@ -1,0 +1,66 @@
+name: Deep map inspection
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir inputs
+          gh release download V1.0 --repo "$GITHUB_REPOSITORY" --dir inputs --pattern 'LV2_CoHD_1x.zip' --pattern 'scene_artist_5v5_v4_lv5.assetbundle.zip' --pattern 'NDMod_AOV_Recursive_Scan.zip'
+          for f in inputs/*.zip; do unzip -q "$f" -d "${f%.zip}"; done
+          pip install UnityPy numpy pillow
+      - name: Export detailed geometry and references
+        run: |
+          mkdir report
+          python - <<'PY'
+          import UnityPy, pathlib, json, dataclasses, traceback, hashlib
+          from collections import Counter
+          def clean(v, depth=0):
+              if depth>12: return str(type(v))
+              if v is None or isinstance(v,(str,int,float,bool)): return v
+              if isinstance(v,(bytes,bytearray)): return {'size':len(v),'sha256':hashlib.sha256(v).hexdigest()}
+              if hasattr(v,'m_PathID'): return {'path_id':v.m_PathID,'file_id':v.m_FileID}
+              if isinstance(v,dict): return {str(k):clean(x,depth+1) for k,x in v.items()}
+              if isinstance(v,(list,tuple)): return [clean(x,depth+1) for x in v]
+              if dataclasses.is_dataclass(v): return {f.name:clean(getattr(v,f.name),depth+1) for f in dataclasses.fields(v) if f.name not in ('object_reader','assets_file')}
+              if hasattr(v,'tolist'): return clean(v.tolist(),depth+1)
+              if hasattr(v,'__dict__'): return {k:clean(x,depth+1) for k,x in vars(v).items() if not k.startswith('_') and k not in ('object_reader','assets_file')}
+              return str(v)
+          for p in pathlib.Path('inputs').rglob('*.assetbundle'):
+              if 'NDMod' in str(p): continue
+              out=pathlib.Path('report')/p.parent.name
+              out.mkdir(exist_ok=True)
+              env=UnityPy.load(str(p))
+              rows=[]
+              errors=[]
+              for o in env.objects:
+                  t=o.type.name
+                  if t=='Shader': continue
+                  row={'id':o.path_id,'type':t,'asset_file':o.assets_file.name}
+                  try:
+                      d=o.read()
+                      row['name']=getattr(d,'m_Name','')
+                      if t in ('Mesh','Transform','GameObject','MeshFilter','MeshRenderer','Material','Light','LightmapSettings','Texture2D','MonoBehaviour','BoxCollider','MeshCollider','Terrain','TerrainData'):
+                          row['data']=clean(d)
+                      if t=='Mesh':
+                          (out/f'{o.path_id}.obj').write_text(d.export())
+                      if t=='Texture2D':
+                          d.image.save(out/f'{o.path_id}.png')
+                  except Exception as e:
+                      row['error']=str(e)
+                      errors.append({'id':o.path_id,'type':t,'trace':traceback.format_exc()})
+                  rows.append(row)
+              (out/'objects.json').write_text(json.dumps(rows,ensure_ascii=False,default=str))
+              (out/'errors.json').write_text(json.dumps(errors,indent=2))
+              print(p,Counter(r['type'] for r in rows), 'errors:',Counter(r['type'] for r in errors))
+          assert any(pathlib.Path('report').rglob('objects.json'))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: map-deep-report
+          path: report/
